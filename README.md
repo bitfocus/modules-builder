@@ -1,5 +1,5 @@
-# Companion 3.0 bundled-modules
+# Companion module builder
 
-This is where the modules included in the Companion 3.0 builds reside.
+This is where the modules are built by the developer portal
 
-If you have a module update to submit to Companion, post a message in the #module-development slack channel.
+Check [the docs](https://companion.free/for-developers/) for info on how to build or release your module.
