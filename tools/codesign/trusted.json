@@ -1,0 +1,10 @@
+{
+	"$comment": "Windows code signing policy for module native binaries. See https://github.com/bitfocus/actions/tree/main/codesign-scan",
+	"minAgeDays": 3,
+	"trusted": [
+		{ "package": "@julusian/*", "minAgeDays": 1 },
+		{ "package": "@atem-connection/*", "minAgeDays": 1 }
+	],
+	"overrides": [],
+	"allowUnsigned": []
+}

@@ -59,19 +59,151 @@ jobs:
       is-developer-portal: true
       skip-module-api-check: ${{ !inputs.enforce-module-api-check }}
 
-  publish:
+  scan:
+    name: Check Windows binaries
     runs-on: ubuntu-latest
     needs: build
+
+    # Decides which Windows binaries may be signed. This installs npm dependencies and reads the untrusted package,
+    # so it must never be given secrets. The publish job only signs what this approves, after re-checking hashes.
+    # Unless signing is enabled, a failure here must not block publishing.
+    continue-on-error: ${{ vars.CODESIGN_MODE != 'sign' && vars.CODESIGN_MODE != 'enforce' }}
+
+    permissions:
+      contents: read
+
+    outputs:
+      has-files: ${{ steps.scan.outputs.has-files }}
+      approved: ${{ steps.scan.outputs.approved }}
+
+    steps:
+      - uses: actions/checkout@v6 # this repo, for trusted.json. Never module code
+        with:
+          persist-credentials: false
+          path: repo
+          sparse-checkout: tools/codesign
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: pkg
+          path: artifact
+
+      - name: Extract package
+        run: |
+          mkdir extracted
+          tar -xzf artifact/pkg.tgz -C extracted --no-same-owner
+
+      - id: scan
+        uses: bitfocus/actions/codesign-scan@main
+        with:
+          package-dir: extracted
+          native-packages: artifact/native-packages.json
+          trusted: repo/tools/codesign/trusted.json
+          # CODESIGN_MODE repository variable: unset/off (report only), sign, or enforce
+          mode: ${{ (vars.CODESIGN_MODE == 'sign' || vars.CODESIGN_MODE == 'enforce') && vars.CODESIGN_MODE || 'warn' }}
+          module-name: ${{ inputs.module-name }}
+
+  publish:
+    runs-on: ubuntu-latest
+    needs: [build, scan]
+    environment: codesign
 
     # This final stage is to publish the module to the api
 
     permissions:
       contents: write
+      id-token: write # Workload Identity Federation for the signing key
+
+    env:
+      SIGNING_ENABLED: ${{ (vars.CODESIGN_MODE == 'sign' || vars.CODESIGN_MODE == 'enforce') && needs.scan.outputs.has-files == 'true' }}
 
     steps:
       - uses: actions/download-artifact@v8
         with:
           name: pkg
+
+      - name: Extract package
+        id: extract
+        shell: bash
+        env:
+          MODULE_NAME: ${{ inputs.module-name }}
+        run: |
+          set -euo pipefail
+          tar -xvzf pkg.tgz
+
+          # The extracted folder may be named 'pkg' or the module name - normalize to 'pkg'
+          TOP_DIR="pkg"
+          if [ ! -d "pkg" ] && [ -d "$MODULE_NAME" ]; then
+            mv "$MODULE_NAME" pkg
+            TOP_DIR="$MODULE_NAME"
+          fi
+          echo "top-dir=$TOP_DIR" >> $GITHUB_OUTPUT
+
+      - name: Check files to sign
+        if: env.SIGNING_ENABLED == 'true'
+        shell: bash
+        env:
+          APPROVED: ${{ needs.scan.outputs.approved }}
+        run: |
+          set -euo pipefail
+
+          # Only sign files the scan approved, and only if they are still byte-identical to what it checked
+          printf '%s' "$APPROVED" | jq -e '.files | type == "array"' > /dev/null
+          : > to-sign.list
+          while IFS=$'\t' read -r file sha256; do
+            if [[ "$file" == /* || "/$file/" == *"/../"* ]] || [ ! -f "pkg/$file" ] || [ -L "pkg/$file" ]; then
+              echo "::error::Approved file is missing or invalid: $file"
+              exit 1
+            fi
+            ACTUAL="$(sha256sum "pkg/$file" | cut -d' ' -f1)"
+            if [ "$ACTUAL" != "$sha256" ]; then
+              echo "::error::Approved file has changed since the scan: $file"
+              exit 1
+            fi
+            printf '%s\0' "pkg/$file" >> to-sign.list
+          done < <(printf '%s' "$APPROVED" | jq -r '.files[] | [.path, .sha256] | @tsv')
+
+          echo "$(tr -cd '\0' < to-sign.list | wc -c) file(s) to sign"
+
+      - id: codesign
+        if: env.SIGNING_ENABLED == 'true'
+        uses: bitfocus/actions/setup-windows-codesign@main
+        with:
+          workload-identity-provider: ${{ secrets.WINDOWS_CODESIGN_WIF_PROVIDER }}
+          service-account: ${{ secrets.WINDOWS_CODESIGN_SERVICE_ACCOUNT }}
+          kms-keyring: ${{ secrets.WINDOWS_CODESIGN_KMS_KEYRING }}
+          kms-key: ${{ secrets.WINDOWS_CODESIGN_KMS_KEY }}
+          certificate: ${{ secrets.WINDOWS_CODESIGN_CERTIFICATE }}
+
+      - name: Sign Windows binaries
+        if: env.SIGNING_ENABLED == 'true'
+        shell: bash
+        env:
+          BF_CODESIGN_ACCESS_TOKEN: ${{ steps.codesign.outputs.access-token }}
+          MODULE_NAME: ${{ inputs.module-name }}
+        run: |
+          set -euo pipefail
+          while IFS= read -r -d '' file; do
+            "$BF_CODESIGN_SCRIPT" "$file" --description "Companion module $MODULE_NAME"
+          done < to-sign.list
+
+      - name: Repack signed package
+        # Only when something was signed, otherwise the original pkg.tgz is published untouched
+        if: env.SIGNING_ENABLED == 'true'
+        shell: bash
+        env:
+          TOP_DIR: ${{ steps.extract.outputs.top-dir }}
+        run: |
+          set -euo pipefail
+          mkdir pack
+          mv pkg "pack/$TOP_DIR"
+          tar --sort=name --owner=0 --group=0 --numeric-owner --mtime='@0' -C pack -cf - "$TOP_DIR" | gzip -n -9 > pkg.tgz
+          mv "pack/$TOP_DIR" pkg
+          rmdir pack
 
       - name: Download rclone client
         shell: bash
@@ -101,14 +233,6 @@ jobs:
           S3_ACCESS_KEY: ${{ secrets.S3_KEY }}
           S3_SECRET_KEY: ${{ secrets.S3_SECRET }}
         run: |
-          # extract the package
-          tar -xvzf pkg.tgz
-
-          # The extracted folder may be named 'pkg' or the module name - normalize to 'pkg'
-          if [ ! -d "pkg" ] && [ -d "${{ github.event.inputs.module-name }}" ]; then
-            mv "${{ github.event.inputs.module-name }}" pkg
-          fi
-
           # include part of the package hash, so that a rerun doesn't overwrite a previous upload
           PKG_SHA256=$(sha256sum pkg.tgz | awk '{print $1}')
           GIT_SHA="${{ github.event.inputs.git-sha }}"
