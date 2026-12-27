@@ -1,3 +1,0 @@
-/* c8 ignore next -- @preserve */
-
-/* v8 ignore next -- @preserve */

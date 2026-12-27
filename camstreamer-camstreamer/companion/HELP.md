@@ -1,1 +1,0 @@
-This is the first release for the camstreamer and camoverlay app for companion. Camstreamer is an app running on Axis camera's This module allows you to control streams and overlays. The functionality is modest, will be enhanced in the nearby future
