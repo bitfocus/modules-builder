@@ -5,6 +5,12 @@
 		{ "package": "@julusian/*", "minAgeDays": 1 },
 		{ "package": "@atem-connection/*", "minAgeDays": 1 }
 	],
-	"overrides": [],
+	"overrides": [
+		{
+			"package": "@serialport/bindings-cpp",
+			"versions": ["13.0.0", "13.0.1"],
+			"reason": "serialport publishes without npm provenance"
+		}
+	],
 	"allowUnsigned": []
 }
