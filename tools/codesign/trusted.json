@@ -10,6 +10,11 @@
 			"package": "@serialport/bindings-cpp",
 			"versions": ["13.0.0", "13.0.1"],
 			"reason": "serialport publishes without npm provenance"
+		},
+		{
+			"package": "node-hid",
+			"versions": ["3.2.0"],
+			"reason": "node-hid 3.2.0 was published without npm provenance"
 		}
 	],
 	"allowUnsigned": []
