@@ -94,8 +94,13 @@ jobs:
 
       - name: Extract package
         run: |
+          set -euo pipefail
           mkdir extracted
           tar -xzf artifact/pkg.tgz -C extracted --no-same-owner
+
+          # Drop node_modules/.bin, as @companion-module/tools 3.2.1+ does. Tools 2.x leaves it in, full of symlinks.
+          # Must match the removal in the publish job's "Extract package" step
+          find extracted -type d -path '*/node_modules/.bin' -prune -exec rm -rf {} +
 
       - id: scan
         uses: bitfocus/actions/codesign-scan@main
@@ -142,6 +147,15 @@ jobs:
             TOP_DIR="$MODULE_NAME"
           fi
           echo "top-dir=$TOP_DIR" >> $GITHUB_OUTPUT
+
+          # Drop node_modules/.bin, as @companion-module/tools 3.2.1+ does. Tools 2.x leaves it in, full of symlinks.
+          # Must match the removal in the scan job's "Extract package" step
+          if [ -n "$(find pkg -type d -path '*/node_modules/.bin' -print -quit)" ]; then
+            find pkg -type d -path '*/node_modules/.bin' -prune -exec rm -rf {} +
+            echo "stripped=true" >> $GITHUB_OUTPUT
+          else
+            echo "stripped=false" >> $GITHUB_OUTPUT
+          fi
 
       - name: Check files to sign
         if: env.SIGNING_ENABLED == 'true'
@@ -191,9 +205,9 @@ jobs:
             "$BF_CODESIGN_SCRIPT" "$file" --description "Companion module $MODULE_NAME"
           done < to-sign.list
 
-      - name: Repack signed package
-        # Only when something was signed, otherwise the original pkg.tgz is published untouched
-        if: env.SIGNING_ENABLED == 'true'
+      - name: Repack package
+        # Only when something was signed or stripped, otherwise the original pkg.tgz is published untouched
+        if: env.SIGNING_ENABLED == 'true' || steps.extract.outputs.stripped == 'true'
         shell: bash
         env:
           TOP_DIR: ${{ steps.extract.outputs.top-dir }}
